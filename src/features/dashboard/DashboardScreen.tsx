@@ -1,5 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import StatCard from "../../components/StatCard";
+import { getProfileSettings, type ProfileSettings } from "../authentication/api";
+import { getMonthlySummary, type MonthlySummary } from "../finances/api";
+import { currentYearMonth, formatCurrency } from "../../shared/format";
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
@@ -10,6 +13,35 @@ function SectionLabel({ children }: { children: ReactNode }) {
 }
 
 export default function DashboardScreen() {
+  const [settings, setSettings] = useState<ProfileSettings | null>(null);
+  const [summary, setSummary] = useState<MonthlySummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const { year, month } = currentYearMonth();
+    Promise.all([getProfileSettings(), getMonthlySummary(year, month)])
+      .then(([s, m]) => {
+        setSettings(s);
+        setSummary(m);
+      })
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  if (error) {
+    return <div className="p-8 text-sm text-loss">Could not load overview: {error}</div>;
+  }
+
+  if (!settings || !summary) {
+    return null;
+  }
+
+  const money = (amount: number) =>
+    formatCurrency(amount, settings.baseCurrency, settings.locale);
+
+  // Savings rate = share of this month's income that was not spent.
+  const savingsRate =
+    summary.income > 0 ? (summary.available / summary.income) * 100 : null;
+
   return (
     <div className="p-8 space-y-10 overflow-y-auto h-full">
       <div>
@@ -20,20 +52,36 @@ export default function DashboardScreen() {
       <section>
         <SectionLabel>Month overview</SectionLabel>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-          <StatCard label="Income" value="$0.00" />
-          <StatCard label="Expenses" value="$0.00" />
-          <StatCard label="Available money" value="$0.00" />
-          <StatCard label="Savings" value="—" tone="muted" />
-          <StatCard label="Investment contribution" value="$0.00" />
+          <StatCard label="Income" value={money(summary.income)} tone="profit" />
+          <StatCard label="Expenses" value={money(summary.expenses)} tone="loss" />
+          <StatCard
+            label="Available money"
+            value={money(summary.available)}
+            tone={summary.available < 0 ? "loss" : "default"}
+          />
+          <StatCard
+            label="Savings"
+            value={savingsRate === null ? "—" : `${savingsRate.toFixed(1)}%`}
+            tone={
+              savingsRate === null ? "muted" : savingsRate < 0 ? "loss" : "profit"
+            }
+            hint={savingsRate === null ? "No income recorded this month" : "of this month's income"}
+          />
+          <StatCard
+            label="Investment contribution"
+            value={money(0)}
+            tone="muted"
+            hint="Investments module pending"
+          />
         </div>
       </section>
 
       <section>
         <SectionLabel>Portfolio</SectionLabel>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-          <StatCard label="Current value" value="$0.00" />
-          <StatCard label="Invested capital" value="$0.00" />
-          <StatCard label="Profit / Loss" value="$0.00" tone="muted" />
+          <StatCard label="Current value" value={money(0)} tone="muted" />
+          <StatCard label="Invested capital" value={money(0)} tone="muted" />
+          <StatCard label="Profit / Loss" value={money(0)} tone="muted" />
           <StatCard label="ROI" value="—" tone="muted" />
           <StatCard label="Monthly growth" value="—" tone="muted" />
         </div>

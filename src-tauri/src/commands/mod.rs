@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use rusqlite::OptionalExtension;
 
 use crate::database;
 use crate::security;
@@ -232,4 +233,147 @@ pub fn monthly_summary(
         expenses: database::from_minor_units(expenses_minor),
         available: database::from_minor_units(income_minor - expenses_minor),
     })
+}
+
+#[derive(Debug, Serialize)]
+pub struct InvestmentPlan {
+    pub initial_investment: f64,
+    pub monthly_contribution: f64,
+    pub expected_monthly_growth_percent: f64,
+    pub goal_amount: f64,
+    pub currency_code: String,
+}
+
+#[tauri::command]
+pub fn get_investment_plan(state: State<AppState>) -> Result<Option<InvestmentPlan>, String> {
+    let conn = state.db.lock().map_err(|_| "database lock poisoned")?;
+
+    let plan = conn
+        .query_row(
+            "SELECT initial_investment_minor, monthly_contribution_minor,
+                    expected_monthly_growth_percent, currency_code
+             FROM investment_plan WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let Some((initial_minor, monthly_minor, growth, currency_code)) = plan else {
+        return Ok(None);
+    };
+
+    let goal_minor: i64 = conn
+        .query_row(
+            "SELECT target_amount_minor FROM goals WHERE is_primary = 1 ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or(0);
+
+    Ok(Some(InvestmentPlan {
+        initial_investment: database::from_minor_units(initial_minor),
+        monthly_contribution: database::from_minor_units(monthly_minor),
+        expected_monthly_growth_percent: growth,
+        goal_amount: database::from_minor_units(goal_minor),
+        currency_code,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveInvestmentPlan {
+    pub initial_investment: f64,
+    pub monthly_contribution: f64,
+    pub expected_monthly_growth_percent: f64,
+    pub goal_amount: f64,
+}
+
+#[tauri::command]
+pub fn save_investment_plan(
+    state: State<AppState>,
+    plan: SaveInvestmentPlan,
+) -> Result<(), String> {
+    if !plan.initial_investment.is_finite() || plan.initial_investment < 0.0 {
+        return Err("Initial investment must be 0 or more.".into());
+    }
+    if !plan.monthly_contribution.is_finite() || plan.monthly_contribution < 0.0 {
+        return Err("Monthly contribution must be 0 or more.".into());
+    }
+    if !plan.expected_monthly_growth_percent.is_finite()
+        || plan.expected_monthly_growth_percent < 0.0
+    {
+        return Err("Expected monthly growth must be 0 or more.".into());
+    }
+    if !plan.goal_amount.is_finite() || plan.goal_amount <= 0.0 {
+        return Err("Goal must be greater than 0.".into());
+    }
+
+    let conn = state.db.lock().map_err(|_| "database lock poisoned")?;
+
+    let currency_code: String = conn
+        .query_row("SELECT base_currency FROM profile WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "INSERT INTO investment_plan
+            (id, initial_investment_minor, monthly_contribution_minor,
+             expected_monthly_growth_percent, currency_code)
+         VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+            initial_investment_minor = excluded.initial_investment_minor,
+            monthly_contribution_minor = excluded.monthly_contribution_minor,
+            expected_monthly_growth_percent = excluded.expected_monthly_growth_percent,
+            currency_code = excluded.currency_code,
+            updated_at = datetime('now')",
+        rusqlite::params![
+            database::to_minor_units(plan.initial_investment),
+            database::to_minor_units(plan.monthly_contribution),
+            plan.expected_monthly_growth_percent,
+            currency_code,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let goal_minor = database::to_minor_units(plan.goal_amount);
+    let existing_goal_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM goals WHERE is_primary = 1 ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    match existing_goal_id {
+        Some(id) => {
+            tx.execute(
+                "UPDATE goals SET target_amount_minor = ?1, currency_code = ?2 WHERE id = ?3",
+                rusqlite::params![goal_minor, currency_code, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO goals (name, target_amount_minor, currency_code, is_primary)
+                 VALUES ('Main goal', ?1, ?2, 1)",
+                rusqlite::params![goal_minor, currency_code],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())
 }

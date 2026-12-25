@@ -3,6 +3,7 @@ import StatCard from "../../components/StatCard";
 import { getProfileSettings, type ProfileSettings } from "../authentication/api";
 import { getMonthlySummary, type MonthlySummary } from "../finances/api";
 import { currentYearMonth, formatCurrency } from "../../shared/format";
+import { getInvestmentPlan, type InvestmentPlan } from "../investments/api";
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
@@ -16,13 +17,15 @@ export default function DashboardScreen() {
   const [settings, setSettings] = useState<ProfileSettings | null>(null);
   const [summary, setSummary] = useState<MonthlySummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [plan, setPlan] = useState<InvestmentPlan | null>(null);
 
   useEffect(() => {
     const { year, month } = currentYearMonth();
-    Promise.all([getProfileSettings(), getMonthlySummary(year, month)])
-      .then(([s, m]) => {
+      Promise.all([getProfileSettings(), getMonthlySummary(year, month), getInvestmentPlan()])
+      .then(([s, m, p]) => {
         setSettings(s);
         setSummary(m);
+        setPlan(p);
       })
       .catch((e) => setError(String(e)));
   }, []);
@@ -90,9 +93,18 @@ export default function DashboardScreen() {
       <section>
         <SectionLabel>Plan</SectionLabel>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <StatCard label="Monthly target" value="—" hint="No investment plan yet" tone="muted" />
-          <StatCard label="Investment goal" value="—" hint="No goal set yet" tone="muted" />
-          <StatCard label="Current alignment" value="—" hint="Not enough historical data yet" tone="muted" />
+                    <StatCard
+            label="Monthly target"
+            value={plan ? money(plan.monthlyContribution) : "—"}
+            hint={plan ? "Planned monthly contribution" : "No investment plan yet"}
+            tone={plan ? "default" : "muted"}
+          />
+          <StatCard
+            label="Investment goal"
+            value={plan ? money(plan.goalAmount) : "—"}
+            hint={plan ? undefined : "No goal set yet"}
+            tone={plan ? "default" : "muted"}
+          /><StatCard label="Current alignment" value="—" hint="Not enough historical data yet" tone="muted" />
         </div>
       </section>
     </div>

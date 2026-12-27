@@ -42,6 +42,14 @@ pub fn run() {
             commands::monthly_summary,
             commands::get_investment_plan,
             commands::save_investment_plan,
+            commands::investments::create_asset,
+            commands::investments::list_assets,
+            commands::investments::create_cash_movement,
+            commands::investments::create_buy,
+            commands::investments::create_sell,
+            commands::investments::list_lots,
+            commands::investments::list_investment_transactions,
+            commands::investments::portfolio_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

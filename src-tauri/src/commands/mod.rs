@@ -3,6 +3,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use rusqlite::OptionalExtension;
+pub mod investments;
 
 use crate::database;
 use crate::security;

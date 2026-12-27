@@ -107,3 +107,15 @@ CREATE TABLE IF NOT EXISTS investment_transactions (
 
 CREATE INDEX IF NOT EXISTS idx_investment_transactions_date
     ON investment_transactions(occurred_on);
+
+    -- Which purchases (lots) each sale applies to. The user picks the lots
+-- manually when registering a sale (§15-§16).
+CREATE TABLE IF NOT EXISTS sale_allocations (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    sell_transaction_id  INTEGER NOT NULL REFERENCES investment_transactions(id) ON DELETE CASCADE,
+    buy_transaction_id   INTEGER NOT NULL REFERENCES investment_transactions(id),
+    quantity             REAL NOT NULL CHECK (quantity > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sale_allocations_sell ON sale_allocations(sell_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_sale_allocations_buy ON sale_allocations(buy_transaction_id);

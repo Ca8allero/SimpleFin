@@ -2,8 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import StatCard from "../../components/StatCard";
 import { getProfileSettings, type ProfileSettings } from "../authentication/api";
 import { getMonthlySummary, type MonthlySummary } from "../finances/api";
-import { currentYearMonth, formatCurrency } from "../../shared/format";
 import { getInvestmentPlan, type InvestmentPlan } from "../investments/api";
+import { getPortfolioSummary, type PortfolioSummary } from "../investments/activityApi";
+import { currentYearMonth, formatCurrency, formatPercent } from "../../shared/format";
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
@@ -16,16 +17,23 @@ function SectionLabel({ children }: { children: ReactNode }) {
 export default function DashboardScreen() {
   const [settings, setSettings] = useState<ProfileSettings | null>(null);
   const [summary, setSummary] = useState<MonthlySummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<InvestmentPlan | null>(null);
+  const [portfolio, setPortfolio] = useState<PortfolioSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const { year, month } = currentYearMonth();
-      Promise.all([getProfileSettings(), getMonthlySummary(year, month), getInvestmentPlan()])
-      .then(([s, m, p]) => {
+    Promise.all([
+      getProfileSettings(),
+      getMonthlySummary(year, month),
+      getInvestmentPlan(),
+      getPortfolioSummary(year, month),
+    ])
+      .then(([s, m, p, pf]) => {
         setSettings(s);
         setSummary(m);
         setPlan(p);
+        setPortfolio(pf);
       })
       .catch((e) => setError(String(e)));
   }, []);
@@ -34,12 +42,14 @@ export default function DashboardScreen() {
     return <div className="p-8 text-sm text-loss">Could not load overview: {error}</div>;
   }
 
-  if (!settings || !summary) {
+  if (!settings || !summary || !portfolio) {
     return null;
   }
 
   const money = (amount: number) =>
     formatCurrency(amount, settings.baseCurrency, settings.locale);
+  const signTone = (n: number): "profit" | "loss" | "muted" =>
+    n > 0 ? "profit" : n < 0 ? "loss" : "muted";
 
   // Savings rate = share of this month's income that was not spent.
   const savingsRate =
@@ -72,9 +82,8 @@ export default function DashboardScreen() {
           />
           <StatCard
             label="Investment contribution"
-            value={money(0)}
-            tone="muted"
-            hint="Investments module pending"
+            value={money(portfolio.monthDeposits)}
+            hint={plan ? `Planned: ${money(plan.monthlyContribution)}` : "No investment plan yet"}
           />
         </div>
       </section>
@@ -82,18 +91,36 @@ export default function DashboardScreen() {
       <section>
         <SectionLabel>Portfolio</SectionLabel>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-          <StatCard label="Current value" value={money(0)} tone="muted" />
-          <StatCard label="Invested capital" value={money(0)} tone="muted" />
-          <StatCard label="Profit / Loss" value={money(0)} tone="muted" />
-          <StatCard label="ROI" value="—" tone="muted" />
-          <StatCard label="Monthly growth" value="—" tone="muted" />
+          <StatCard label="Current value" value={money(portfolio.portfolioValue)} />
+          <StatCard label="Invested capital" value={money(portfolio.capitalInvested)} />
+          <StatCard
+            label="Profit / Loss"
+            value={money(portfolio.realizedProfit)}
+            tone={signTone(portfolio.realizedProfit)}
+            hint="Realized from sales"
+          />
+          <StatCard
+            label="ROI"
+            value={
+              portfolio.roiPercent === null
+                ? "—"
+                : formatPercent(portfolio.roiPercent, settings.locale)
+            }
+            tone={portfolio.roiPercent === null ? "muted" : signTone(portfolio.roiPercent)}
+          />
+          <StatCard
+            label="Monthly growth"
+            value="—"
+            tone="muted"
+            hint="Needs historical data"
+          />
         </div>
       </section>
 
       <section>
         <SectionLabel>Plan</SectionLabel>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <StatCard
+          <StatCard
             label="Monthly target"
             value={plan ? money(plan.monthlyContribution) : "—"}
             hint={plan ? "Planned monthly contribution" : "No investment plan yet"}
@@ -104,7 +131,8 @@ export default function DashboardScreen() {
             value={plan ? money(plan.goalAmount) : "—"}
             hint={plan ? undefined : "No goal set yet"}
             tone={plan ? "default" : "muted"}
-          /><StatCard label="Current alignment" value="—" hint="Not enough historical data yet" tone="muted" />
+          />
+          <StatCard label="Current alignment" value="—" hint="Not enough historical data yet" tone="muted" />
         </div>
       </section>
     </div>

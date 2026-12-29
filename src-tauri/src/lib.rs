@@ -50,6 +50,7 @@ pub fn run() {
             commands::investments::list_lots,
             commands::investments::list_investment_transactions,
             commands::investments::portfolio_summary,
+            commands::investments::portfolio_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

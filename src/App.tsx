@@ -8,6 +8,7 @@ import ComingSoon from "./components/ComingSoon";
 import DashboardScreen from "./features/dashboard/DashboardScreen";
 import FinancesScreen from "./features/finances/FinancesScreen";
 import InvestmentsScreen from "./features/investments/InvestmentsScreen";
+import ForecastScreen from "./features/forecasting/ForecastScreen";
 
 type Screen = "loading" | "create" | "login" | "app";
 
@@ -55,7 +56,9 @@ function App() {
           <FinancesScreen />
         ) : activeSection === "investments" ? (
           <InvestmentsScreen />
-        ) : (
+        ) : activeSection === "forecast" ? (
+          <ForecastScreen />
+        ) :(
           <ComingSoon title={SECTION_TITLES[activeSection] ?? activeSection} />
         )}
       </main>

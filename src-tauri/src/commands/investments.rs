@@ -14,7 +14,7 @@
 //! positive: BUY = quantity * price + fees, SELL = quantity * price - fees
 //! (total received), DEPOSIT / WITHDRAWAL = the amount moved.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -652,5 +652,158 @@ pub fn portfolio_summary(
         portfolio_value: database::from_minor_units(value_minor),
         roi_percent,
         month_deposits: database::from_minor_units(month_deposits),
+    })
+}
+
+// ────────────────────────────────────────────────────────────
+// Monthly history (feeds Forecast, §20-§23)
+// ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct MonthlyPoint {
+    /// "YYYY-MM"
+    pub month: String,
+    /// Deposits minus withdrawals registered in the month
+    pub net_contribution: f64,
+    /// Profit/loss realized by the sales of the month
+    pub realized_profit: f64,
+    pub sales_count: i64,
+    /// Capital invested at the end of the month (deposits - withdrawals so far)
+    pub capital_end: f64,
+    /// capital_end + realized profit so far
+    pub portfolio_value_end: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PortfolioHistory {
+    pub currency_code: String,
+    /// Day the investment plan was first saved ("YYYY-MM-DD"), if any
+    pub plan_started_on: Option<String>,
+    /// One entry per calendar month, from the first month with activity up to
+    /// the requested month. Empty when there is no activity yet.
+    pub months: Vec<MonthlyPoint>,
+}
+
+fn parse_month_key(key: &str) -> Option<(i32, u32)> {
+    let year = key.get(0..4)?.parse().ok()?;
+    let month = key.get(5..7)?.parse().ok()?;
+    Some((year, month))
+}
+
+/// Month-by-month history of the portfolio. Activity dated after the
+/// requested month is ignored. Profit is accumulated unrounded and rounded
+/// once per month boundary, so the last month always matches
+/// `portfolio_summary` to the cent.
+#[tauri::command]
+pub fn portfolio_history(
+    state: State<AppState>,
+    year: i32,
+    month: u32,
+) -> Result<PortfolioHistory, String> {
+    let conn = state.db.lock().map_err(|_| "database lock poisoned")?;
+    let currency_code = base_currency(&conn)?;
+    let current_key = format!("{:04}-{:02}", year, month);
+
+    let plan_started_on: Option<String> = conn
+        .query_row(
+            "SELECT substr(created_at, 1, 10) FROM investment_plan WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let rows: Vec<(i64, String, String, i64)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, type, occurred_on, total_amount_minor
+                 FROM investment_transactions
+                 WHERE type IN ('DEPOSIT', 'WITHDRAWAL', 'SELL')
+                   AND substr(occurred_on, 1, 7) <= ?1
+                 ORDER BY occurred_on, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map(params![current_key], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let collected = mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        collected
+    };
+
+    // month -> (net contribution in minor units, realized profit in minor units, sales)
+    let mut by_month: BTreeMap<String, (i64, f64, i64)> = BTreeMap::new();
+    for (id, kind, date, total_minor) in rows {
+        let Some(key) = date.get(..7) else { continue };
+        let entry = by_month.entry(key.to_string()).or_insert((0, 0.0, 0));
+        match kind.as_str() {
+            "DEPOSIT" => entry.0 += total_minor,
+            "WITHDRAWAL" => entry.0 -= total_minor,
+            "SELL" => {
+                let cost = allocation_cost_minor(&conn, id)?;
+                entry.1 += total_minor as f64 - cost;
+                entry.2 += 1;
+            }
+            _ => {}
+        }
+    }
+
+    let Some(first_key) = by_month.keys().next().cloned() else {
+        return Ok(PortfolioHistory {
+            currency_code,
+            plan_started_on,
+            months: Vec::new(),
+        });
+    };
+    let (mut y, mut m) = parse_month_key(&first_key).ok_or("Invalid date in history.")?;
+
+    let mut months = Vec::new();
+    let mut capital_minor: i64 = 0;
+    let mut cumulative_profit: f64 = 0.0;
+    let mut previous_rounded: i64 = 0;
+
+    loop {
+        let key = format!("{:04}-{:02}", y, m);
+        if key > current_key {
+            break;
+        }
+
+        let (net_minor, profit_minor, sales) =
+            by_month.get(&key).copied().unwrap_or((0, 0.0, 0));
+        capital_minor += net_minor;
+        cumulative_profit += profit_minor;
+        let cumulative_rounded = cumulative_profit.round() as i64;
+        let month_profit = cumulative_rounded - previous_rounded;
+        previous_rounded = cumulative_rounded;
+
+        months.push(MonthlyPoint {
+            month: key,
+            net_contribution: database::from_minor_units(net_minor),
+            realized_profit: database::from_minor_units(month_profit),
+            sales_count: sales,
+            capital_end: database::from_minor_units(capital_minor),
+            portfolio_value_end: database::from_minor_units(capital_minor + cumulative_rounded),
+        });
+
+        if m == 12 {
+            y += 1;
+            m = 1;
+        } else {
+            m += 1;
+        }
+    }
+
+    Ok(PortfolioHistory {
+        currency_code,
+        plan_started_on,
+        months,
     })
 }
